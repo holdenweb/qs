@@ -70,7 +70,7 @@ def _git_version() -> str:
         sys.exit(f"HEAD has multiple tags ({', '.join(tags)}); "
                  "tag the commit with a single version to deploy it")
     tag = tags[0]
-    version = tag[1:] if tag.startswith("v") else tag
+    version = tag.lstrip("abcdefghijklmnopqrstuvwxyz")
     if not version:
         sys.exit("Unable to find any tag for current commit")
     return version
