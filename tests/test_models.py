@@ -57,10 +57,9 @@ class TestClassFor:
         "Tokens": Token,
     }
 
-    # AUTOMATED TEST REMOVED
-    #@pytest.mark.parametrize("name,expected_class", ALL_MAPPINGS.items())
-    #def test_returns_correct_class(self, name, expected_class):
-        #assert class_for(name) is expected_class
+    @pytest.mark.parametrize("name,expected_class", ALL_MAPPINGS.items())
+    def test_returns_correct_class(self, name, expected_class):
+        assert class_for(name) is expected_class
 
     def test_unknown_name_raises_key_error(self):
         with pytest.raises(KeyError):
