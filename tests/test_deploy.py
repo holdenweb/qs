@@ -1,6 +1,6 @@
 """Tests for qs deploy logic.
 
-The deploy() function orchestrates git, subprocess, Fabric SSH, Jinja2
+The deploy() function orchestrates git, subprocess, ssh/scp, Jinja2
 templating, and MongoDB lookups.  We mock all external boundaries and
 verify the orchestration logic.
 """
@@ -11,11 +11,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from qs.deploy import (
+    Remote,
     _build_tarball,
-    _connect_kwargs,
     _git_version,
     _project_names,
     _render_build_files,
+    _ssh_options,
     deploy,
     deploy_cli,
 )
@@ -104,7 +105,7 @@ class TestDeployVersionAgreement:
         Server(id=server_id, hostname="test.example.com").save()
 
         with patch("subprocess.run") as mock_run, \
-             patch("qs.deploy.Connection"):
+             patch("qs.deploy.Remote"):
             mock_run.side_effect = [
                 MagicMock(stdout="v1.0.0\n"),         # git tag
                 MagicMock(stdout="myapp 2.0.0\n"),    # uv version (mismatch!)
@@ -132,23 +133,23 @@ class TestDeployRemoteDirGuard:
         Server(id=server_id, hostname="deploy.example.com").save()
 
         with patch("subprocess.run") as mock_run, \
-             patch("qs.deploy.Connection") as MockConn, \
-             patch("qs.deploy.Transfer"), \
+             patch("qs.deploy.Remote") as MockRemote, \
+             patch("qs.deploy._local"), \
              patch("qs.deploy.create_wsgi"):
             mock_run.side_effect = [
                 MagicMock(stdout="v1.0.0\n"),
                 MagicMock(stdout="myapp 1.0.0\n"),
             ]
-            mock_conn = MagicMock()
-            MockConn.return_value = mock_conn
+            mock_remote = MagicMock()
+            MockRemote.return_value = mock_remote
             # `test -d apps/myapp` reports failure (dir does not exist).
-            mock_conn.run.return_value.ok = False
+            mock_remote.run.return_value.ok = False
 
             with pytest.raises(SystemExit, match="not found"):
                 deploy("myapp")
 
             # The destructive wipe must never have been attempted.
-            remote_cmds = [str(c) for c in mock_conn.run.call_args_list]
+            remote_cmds = [str(c) for c in mock_remote.run.call_args_list]
             assert not any("rm -rf" in c for c in remote_cmds)
 
 
@@ -181,30 +182,26 @@ class TestDeployHappyPath:
     def test_connects_to_correct_server(self):
         self._setup_db()
         with patch("subprocess.run") as mock_run, \
-             patch("qs.deploy.Connection") as MockConn, \
-             patch("qs.deploy.Transfer"), \
+             patch("qs.deploy.Remote") as MockRemote, \
+             patch("qs.deploy._local"), \
              patch("qs.deploy.create_wsgi"):
             mock_run.side_effect = self._make_subprocess_side_effects()
-            MockConn.return_value = MagicMock()
+            MockRemote.return_value = MagicMock()
 
             deploy("myapp")
 
-            MockConn.assert_called_once()
-            call_kw = MockConn.call_args.kwargs
-            assert call_kw["host"] == "deploy.example.com"
-            # SSH user comes from QS_SSH_USER, defaulting to the OS user.
+            MockRemote.assert_called_once()
+            hostname = MockRemote.call_args.args[0]
+            assert hostname == "deploy.example.com"
+            # SSH user comes from QS_SSH_USER; unset means "let ssh decide".
             from qs.deploy import SSH_USER
-            assert call_kw["user"] == SSH_USER
-            # With no QS_SSH_KEY set, we must NOT pin a key file — that lets
-            # paramiko use the ssh-agent / ~/.ssh/config instead of crashing
-            # on an encrypted default key.
-            assert "key_filename" not in call_kw["connect_kwargs"]
+            assert MockRemote.call_args.kwargs["user"] == SSH_USER
 
     def test_creates_wsgi_with_module_name(self):
         self._setup_db()
         with patch("subprocess.run") as mock_run, \
-             patch("qs.deploy.Connection"), \
-             patch("qs.deploy.Transfer"), \
+             patch("qs.deploy.Remote"), \
+             patch("qs.deploy._local"), \
              patch("qs.deploy.create_wsgi") as mock_wsgi:
             mock_run.side_effect = self._make_subprocess_side_effects()
 
@@ -222,8 +219,8 @@ class TestDeployHappyPath:
         Server(id=server_id, hostname="deploy.example.com").save()
 
         with patch("subprocess.run") as mock_run, \
-             patch("qs.deploy.Connection"), \
-             patch("qs.deploy.Transfer"), \
+             patch("qs.deploy.Remote"), \
+             patch("qs.deploy._local"), \
              patch("qs.deploy.create_wsgi") as mock_wsgi:
             mock_run.side_effect = [
                 MagicMock(stdout="v1.0.0\n"),
@@ -240,36 +237,34 @@ class TestDeployHappyPath:
     def test_uploads_tarball(self):
         self._setup_db()
         with patch("subprocess.run") as mock_run, \
-             patch("qs.deploy.Connection") as MockConn, \
-             patch("qs.deploy.Transfer") as MockTransfer, \
+             patch("qs.deploy.Remote") as MockRemote, \
+             patch("qs.deploy._local"), \
              patch("qs.deploy.create_wsgi"):
             mock_run.side_effect = self._make_subprocess_side_effects()
-            mock_conn = MagicMock()
-            MockConn.return_value = mock_conn
-            mock_transfer = MagicMock()
-            MockTransfer.return_value = mock_transfer
+            mock_remote = MagicMock()
+            MockRemote.return_value = mock_remote
 
             deploy("myapp")
 
-            mock_transfer.put.assert_called_once()
-            local_path, remote_path = mock_transfer.put.call_args.args
+            mock_remote.put.assert_called_once()
+            local_path, remote_path = mock_remote.put.call_args.args
             # The tarball is built in a temp dir; only its name is fixed.
-            assert local_path.endswith("myapp-1.0.0.tgz")
+            assert str(local_path).endswith("myapp-1.0.0.tgz")
             assert remote_path == "apps/myapp/dist/myapp-1.0.0.tgz"
 
     def test_runs_remote_deployment_commands(self):
         self._setup_db()
         with patch("subprocess.run") as mock_run, \
-             patch("qs.deploy.Connection") as MockConn, \
-             patch("qs.deploy.Transfer"), \
+             patch("qs.deploy.Remote") as MockRemote, \
+             patch("qs.deploy._local"), \
              patch("qs.deploy.create_wsgi"):
             mock_run.side_effect = self._make_subprocess_side_effects()
-            mock_conn = MagicMock()
-            MockConn.return_value = mock_conn
+            mock_remote = MagicMock()
+            MockRemote.return_value = mock_remote
 
             deploy("myapp")
 
-            remote_cmds = [str(c) for c in mock_conn.run.call_args_list]
+            remote_cmds = [str(c) for c in mock_remote.run.call_args_list]
             # Key deployment steps must be present
             assert any("stop" in c for c in remote_cmds)
             assert any("uv sync" in c for c in remote_cmds)
@@ -279,8 +274,8 @@ class TestDeployHappyPath:
         """Generated files must land in a temp build dir, never the cwd."""
         self._setup_db()
         with patch("subprocess.run") as mock_run, \
-             patch("qs.deploy.Connection"), \
-             patch("qs.deploy.Transfer"), \
+             patch("qs.deploy.Remote"), \
+             patch("qs.deploy._local"), \
              patch("qs.deploy.create_wsgi"):
             mock_run.side_effect = self._make_subprocess_side_effects()
 
@@ -355,39 +350,101 @@ class TestRenderBuildFiles:
         assert "from myapp import" in (tmp_path / "wsgi.py").read_text()
 
 
-class TestConnectKwargs:
+class TestSshOptions:
 
-    def test_empty_when_no_key_configured(self):
-        """No QS_SSH_KEY → no key_filename, so the agent/ssh-config is used."""
-        with patch("qs.deploy.SSH_KEY", None), \
-             patch("qs.deploy.SSH_PASSPHRASE", None):
-            assert _connect_kwargs() == {}
+    def test_no_key_pinned_by_default(self):
+        """Without QS_SSH_KEY we pass no -i, so ssh picks the identity itself
+        (agent, keychain, and every ssh-config IdentityFile in turn)."""
+        with patch("qs.deploy.SSH_KEY", None):
+            assert "-i" not in _ssh_options()
+
+    def test_always_sets_connect_timeout(self):
+        with patch("qs.deploy.SSH_KEY", None):
+            opts = _ssh_options()
+        assert "-o" in opts
+        assert any(o.startswith("ConnectTimeout=") for o in opts)
 
     def test_pins_key_when_configured(self):
-        with patch("qs.deploy.SSH_KEY", "~/.ssh/deploy_key"), \
-             patch("qs.deploy.SSH_PASSPHRASE", None):
-            kwargs = _connect_kwargs()
-            assert kwargs["key_filename"].endswith("/.ssh/deploy_key")
-            assert "passphrase" not in kwargs
+        with patch("qs.deploy.SSH_KEY", "~/.ssh/deploy_key"):
+            opts = _ssh_options()
+        assert "-i" in opts
+        # The path is expanded so ssh doesn't receive a literal '~'.
+        key = opts[opts.index("-i") + 1]
+        assert key.endswith("/.ssh/deploy_key")
+        assert "~" not in key
 
-    def test_includes_passphrase_only_with_key(self):
-        with patch("qs.deploy.SSH_KEY", "~/.ssh/deploy_key"), \
-             patch("qs.deploy.SSH_PASSPHRASE", "s3cret"):
-            assert _connect_kwargs()["passphrase"] == "s3cret"
-        # A passphrase without a key file is meaningless and must be ignored.
-        with patch("qs.deploy.SSH_KEY", None), \
-             patch("qs.deploy.SSH_PASSPHRASE", "s3cret"):
-            assert _connect_kwargs() == {}
+
+class TestRemote:
+    """The ssh/scp wrapper builds the argv we expect."""
+
+    def test_target_omits_user_when_unset(self):
+        assert Remote("host.example.com").target == "host.example.com"
+
+    def test_target_includes_user_when_set(self):
+        assert Remote("host.example.com", user="bob").target == "bob@host.example.com"
+
+    def test_run_invokes_ssh_with_command(self):
+        r = Remote("host.example.com", user="bob")
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+            r.run("echo hi", hide=True)
+        argv = mock_run.call_args.args[0]
+        assert argv[0] == "ssh"
+        assert argv[-2:] == ["bob@host.example.com", "echo hi"]
+
+    def test_cd_prefixes_command_and_restores(self):
+        r = Remote("host.example.com")
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+            with r.cd("apps/my app"):
+                r.run("ls", hide=True)
+            inside = mock_run.call_args.args[0][-1]
+            r.run("ls", hide=True)
+            outside = mock_run.call_args.args[0][-1]
+        # The directory is quoted, and the prefix does not leak past the block.
+        assert inside == "cd 'apps/my app' && ls"
+        assert outside == "ls"
+
+    def test_run_exits_on_failure_unless_warned(self):
+        r = Remote("host.example.com")
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="")
+            with pytest.raises(SystemExit, match="Remote command failed"):
+                r.run("false", hide=True)
+
+    def test_run_returns_result_when_warned(self):
+        r = Remote("host.example.com")
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="")
+            result = r.run("false", warn=True, hide=True)
+        assert not result.ok
+        assert result.exited == 1
+
+    def test_put_invokes_scp_to_remote_path(self):
+        r = Remote("host.example.com", user="bob")
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0)
+            r.put("/tmp/app.tgz", "apps/x/dist/app.tgz")
+        argv = mock_run.call_args.args[0]
+        assert argv[0] == "scp"
+        assert argv[-2:] == ["/tmp/app.tgz", "bob@host.example.com:apps/x/dist/app.tgz"]
+
+    def test_put_exits_on_failure(self):
+        r = Remote("host.example.com")
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=1)
+            with pytest.raises(SystemExit, match="Failed to copy"):
+                r.put("/tmp/app.tgz", "dest.tgz")
 
 
 class TestBuildTarball:
 
     def test_bundles_generated_and_project_files(self, tmp_path):
-        c = MagicMock()
-        tarball = _build_tarball(c, tmp_path, "myapp", "1.0.0")
+        with patch("qs.deploy._local") as mock_local:
+            tarball = _build_tarball(tmp_path, "myapp", "1.0.0")
 
         assert str(tarball).endswith("myapp-1.0.0.tgz")
-        cmd = c.local.call_args.args[0]
+        cmd = mock_local.call_args.args[0]
         # Generated files are pulled from the build dir, project files from cwd.
         assert f"-C {tmp_path}" in cmd
         assert "wsgi.py" in cmd and "uwsgi.ini" in cmd

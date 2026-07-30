@@ -31,15 +31,17 @@ Set via environment variables:
 | ------------------- | ------------------ | ---------------------- | ----------------------------------------- |
 | `OPALSTACK_TOKEN`   | `opalsync`, `new_app` | *(required)*        | Opalstack API token                       |
 | `QS_SSH_USER`       | `deploy`           | *(ssh-config / OS user)* | SSH login for the server; when unset, `~/.ssh/config` decides (falling back to your OS user) |
-| `QS_SSH_KEY`        | `deploy`           | *(agent / ssh-config)* | Pin a specific private key file; when unset, your SSH agent and `~/.ssh/config` are used |
-| `QS_SSH_PASSPHRASE` | `deploy`           | *(none)*               | Passphrase for `QS_SSH_KEY`, if that key is encrypted |
+| `QS_SSH_KEY`        | `deploy`           | *(ssh decides)*        | Pass a specific private key (`ssh -i`); when unset, ssh picks the identity itself |
+| `QS_SSH_CONNECT_TIMEOUT` | `deploy`      | `15`                   | Seconds before an unreachable server is treated as a failure |
 | `QS_MANAGER_NAME`   | `new_app`          | current OS user        | Opalstack OS user that owns the new app   |
 | `QS_SERVER_NAME`    | `new_app`          | `opal5.opalstack.com`  | Web server to create the app on           |
 
-> **SSH auth:** by default `deploy` authenticates the same way `ssh` does —
-> through your SSH agent and `~/.ssh/config`. If your key is passphrase-encrypted,
-> make sure it's loaded (`ssh-add`). Only set `QS_SSH_KEY` if you need to force a
-> particular key file.
+> **SSH auth:** `deploy` shells out to your system `ssh` and `scp`, so it
+> authenticates *exactly* as a plain `ssh` command does — SSH agent, macOS
+> keychain, `ProxyJump`, and each `IdentityFile` in `~/.ssh/config` tried in
+> turn. If `ssh <server>` works, `deploy` will too. There is no separate
+> passphrase setting: an encrypted key is unlocked by your agent or keychain,
+> just as for any other `ssh` invocation.
 
 ## Commands
 

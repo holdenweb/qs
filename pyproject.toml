@@ -4,7 +4,7 @@ version = "0.5.0a4"
 description = "Site deployment for Opalstack wsgi sites"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = [ "fabric>=3.2.2", "paramiko>=3,<5", "hu>=0.9.0", "jinja2>=3.1.6", "mongoengine>=0.29.1", "opalstack>=1.0.3", "qrcode>=8.2", "semver>=3.0.4", "toml>=0.10.2",]
+dependencies = [ "hu>=0.9.0", "jinja2>=3.1.6", "mongoengine>=0.29.1", "opalstack>=1.0.3", "qrcode>=8.2", "semver>=3.0.4", "toml>=0.10.2",]
 
 [dependency-groups]
 dev = ["pytest>=8.0", "mongomock>=4.1", "ruff>=0.6"]
