@@ -1,5 +1,7 @@
 # qs: a quick site deployer
 
+## Note: this repository has now been archived
+
 `qs` deploys local WSGI sites to [Opalstack](https://www.opalstack.com/) from the
 command line, with no need to touch the web control panel. It mirrors your
 Opalstack account into a local MongoDB database, creates custom applications
